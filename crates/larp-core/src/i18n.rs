@@ -259,6 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn persian_catalog_covers_every_english_message() {
+        let persian = CATALOGS.iter().find(|catalog| catalog.tag == "fa").expect("Persian catalog");
+        let english = &CATALOGS[ENGLISH];
+        assert_eq!(persian.messages.len(), english.messages.len());
+        for &(key, _) in english.messages {
+            assert!(
+                persian.message(key).is_some(),
+                "Persian catalog is missing {key}"
+            );
+        }
+    }
+
+    #[test]
     fn right_to_left_languages_and_characters_are_recognised() {
         assert!(is_rtl_language("fa"));
         assert!(is_rtl_language("fa-IR"));
