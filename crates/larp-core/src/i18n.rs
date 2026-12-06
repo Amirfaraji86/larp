@@ -296,6 +296,8 @@ mod tests {
             "zh-CN"
         );
         assert_eq!(tag(select_index(None, Some("SYSTEM"), ["de-DE"])), "de");
+        assert_eq!(tag(select_index(None, None, ["fa-IR"])), "fa");
+        assert_eq!(tag(select_index(Some("auto"), None, ["fa_IR.UTF-8"])), "fa");
         // An unknown explicit tag falls back to English rather than picking a different language.
         assert_eq!(tag(select_index(Some("xx-YY"), Some("zh-CN"), ["zh-CN"])), "en");
     }
