@@ -137,6 +137,33 @@ pub fn language() -> &'static str {
     current_catalog().tag
 }
 
+/// Whether the selected display language uses a right-to-left base direction.
+pub fn is_right_to_left() -> bool {
+    is_rtl_language(language())
+}
+
+/// Recognizes language tags whose default paragraph direction is right to left.
+pub fn is_rtl_language(tag: &str) -> bool {
+    let primary = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
+    matches!(
+        primary.to_ascii_lowercase().as_str(),
+        "ar" | "fa" | "he" | "ur" | "ps" | "sd" | "ug" | "yi"
+    )
+}
+
+/// Whether a character belongs to a script with right-to-left direction.
+pub fn is_rtl_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0590..=0x05FF
+            | 0x0600..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFF
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EEFF
+    )
+}
+
 pub fn lookup(key: &str) -> Option<&'static str> {
     lookup_in(current_catalog(), key)
 }
@@ -220,12 +247,42 @@ mod tests {
         assert_eq!(language_tag("pt-BR"), Some("pt-BR"));
         assert_eq!(language_tag("pt_BR.UTF-8"), Some("pt-BR"));
         assert_eq!(language_tag("tr-TR"), Some("tr"));
+        assert_eq!(language_tag("fa"), Some("fa"));
+        assert_eq!(language_tag("fa-IR"), Some("fa"));
+        assert_eq!(language_tag("fa_IR.UTF-8"), Some("fa"));
         assert_eq!(language_tag("ZH_cn.UTF-8@Hans"), Some("zh-CN"));
         assert_eq!(language_tag("zh-Hant-TW"), Some("zh-TW"));
         assert_eq!(language_tag("zh-HK"), Some("zh-TW"));
         assert_eq!(language_tag("  zh-CN  "), Some("zh-CN"));
         assert_eq!(language_tag(""), None);
         assert_eq!(language_tag("xx-YY"), None);
+    }
+
+    #[test]
+    fn persian_catalog_covers_every_english_message() {
+        let persian = CATALOGS.iter().find(|catalog| catalog.tag == "fa").expect("Persian catalog");
+        let english = &CATALOGS[ENGLISH];
+        assert_eq!(persian.messages.len(), english.messages.len());
+        for &(key, _) in english.messages {
+            assert!(
+                persian.message(key).is_some(),
+                "Persian catalog is missing {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn right_to_left_languages_and_characters_are_recognised() {
+        assert!(is_rtl_language("fa"));
+        assert!(is_rtl_language("fa-IR"));
+        assert_eq!(language_tag("fa-IR"), Some("fa"));
+        assert!(is_rtl_language("ur_PK"));
+        assert!(is_rtl_language("ar"));
+        assert!(!is_rtl_language("en"));
+        assert!(is_rtl_char('س'));
+        assert!(is_rtl_char('ی'));
+        assert!(!is_rtl_char('A'));
+        assert!(!is_rtl_char('5'));
     }
 
     #[test]
@@ -239,6 +296,8 @@ mod tests {
             "zh-CN"
         );
         assert_eq!(tag(select_index(None, Some("SYSTEM"), ["de-DE"])), "de");
+        assert_eq!(tag(select_index(None, None, ["fa-IR"])), "fa");
+        assert_eq!(tag(select_index(Some("auto"), None, ["fa_IR.UTF-8"])), "fa");
         // An unknown explicit tag falls back to English rather than picking a different language.
         assert_eq!(tag(select_index(Some("xx-YY"), Some("zh-CN"), ["zh-CN"])), "en");
     }
@@ -280,7 +339,7 @@ mod tests {
     #[test]
     fn every_catalog_is_sorted_unique_complete_and_keeps_english_placeholders() {
         let english = &CATALOGS[ENGLISH];
-        assert_eq!(CATALOGS.len(), 9, "expected 9 bundled languages");
+        assert_eq!(CATALOGS.len(), 10, "expected 10 bundled languages");
         let mut seen_names = Vec::<&str>::new();
         for locale in CATALOGS {
             for id in std::iter::once(locale.tag).chain(locale.aliases.iter().copied()) {
