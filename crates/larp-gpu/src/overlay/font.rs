@@ -194,6 +194,25 @@ pub(super) fn rasterize_unicode(
     }
 }
 
+/// Rasterises a complete Unicode text run through Uniscribe. Keeping the
+/// run intact is essential for Arabic joining and mixed-script bidi layout.
+pub(super) fn rasterize_text(
+    text: &str,
+    width_px: u32,
+    height_px: u32,
+    right_to_left: bool,
+) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        windows_gdi::rasterize_text(text, width_px, height_px, right_to_left)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (text, width_px, height_px, right_to_left);
+        None
+    }
+}
+
 /// Rasterises a complete text run through Uniscribe. Keeping the run intact
 /// is essential for Arabic joining and bidirectional mixed-script text.
 pub(super) fn rasterize_text(
@@ -218,6 +237,37 @@ mod windows_gdi {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::{Mutex, OnceLock};
+
+    #[link(name = "usp10")]
+    unsafe extern "system" {
+        fn ScriptStringAnalyse(
+            hdc: *mut c_void,
+            text: *const c_void,
+            text_len: i32,
+            glyph_capacity: i32,
+            charset: i32,
+            flags: u32,
+            required_width: i32,
+            control: *mut c_void,
+            state: *mut c_void,
+            dx: *const i32,
+            tabdef: *mut c_void,
+            input_class: *const u8,
+            analysis: *mut *mut c_void,
+        ) -> i32;
+        fn ScriptStringOut(
+            analysis: *mut c_void,
+            x: i32,
+            y: i32,
+            options: u32,
+            rect: *const c_void,
+            min_selection: i32,
+            max_selection: i32,
+            disabled: i32,
+        ) -> i32;
+        fn ScriptString_pSize(analysis: *mut c_void) -> *const GdiSize;
+        fn ScriptStringFree(analysis: *mut *mut c_void) -> i32;
+    }
 
     #[link(name = "usp10")]
     unsafe extern "system" {
@@ -371,6 +421,155 @@ mod windows_gdi {
     /// Shape and draw one complete Unicode run into a transparent DIB.
     /// Uniscribe performs script itemization, glyph shaping, and bidi layout;
     /// callers must not split Arabic text into individual characters.
+    pub(super) fn rasterize_text(
+        text: &str,
+        width_px: u32,
+        height_px: u32,
+        right_to_left: bool,
+    ) -> Option<Vec<u8>> {
+        if text.is_empty()
+            || width_px == 0
+            || height_px == 0
+            || width_px > i32::MAX as u32
+            || height_px > i32::MAX as u32
+        {
+            return None;
+        }
+
+        type TextCacheKey = (String, u32, u32, bool);
+        static CACHE: OnceLock<Mutex<HashMap<TextCacheKey, Vec<u8>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = (text.to_owned(), width_px, height_px, right_to_left);
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Some(hit.clone());
+        }
+
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let text_len = i32::try_from(utf16.len()).ok()?;
+        let glyph_capacity = i32::try_from(utf16.len().saturating_mul(3) / 2 + 16).ok()?;
+        let total = usize::try_from(width_px.checked_mul(height_px)?).ok()?;
+        let font_px = ((height_px as f32 * 0.88).round() as i32).max(8);
+        let face = installed(&["Segoe UI", "Tahoma", "Arial"]);
+
+        let info = BitmapInfo {
+            header: BitmapInfoHeader {
+                size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                width: width_px as i32,
+                height: -(height_px as i32),
+                planes: 1,
+                bit_count: 32,
+                compression: 0,
+                size_image: 0,
+                x_pels_per_meter: 0,
+                y_pels_per_meter: 0,
+                clr_used: 0,
+                clr_important: 0,
+            },
+            colors: [0],
+        };
+
+        let mut alpha = None;
+        // SAFETY: the DC, DIB, font, and Uniscribe analysis are owned by this
+        // call and are released on every path before the pixel buffer escapes.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+
+            let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, 0, &mut bits_ptr, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits_ptr.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                DeleteDC(dc);
+                return None;
+            }
+
+            let old_bmp = SelectObject(dc, bmp);
+            let font = CreateFontW(
+                -font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0,
+                ANTIALIASED_QUALITY, 0, face.as_ptr(),
+            );
+            if font.is_null() {
+                SelectObject(dc, old_bmp);
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                return None;
+            }
+
+            let old_font = SelectObject(dc, font);
+            let mut analysis: *mut c_void = std::ptr::null_mut();
+            let flags = 0x0000_0080u32 | 0x0000_0020u32
+                | if right_to_left { 0x0000_0100u32 } else { 0 };
+            std::ptr::write_bytes(bits_ptr.cast::<u32>(), 0, total);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, 0x00FF_FFFF);
+
+            let analysed = ScriptStringAnalyse(
+                dc,
+                utf16.as_ptr().cast(),
+                text_len,
+                glyph_capacity,
+                -1,
+                flags,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &mut analysis,
+            ) == 0 && !analysis.is_null();
+
+            if analysed {
+                let size = ScriptString_pSize(analysis);
+                if !size.is_null() {
+                    let text_width = (*size).cx.max(0);
+                    let text_height = (*size).cy.max(0);
+                    let x = if right_to_left {
+                        (width_px as i32 - text_width).max(0)
+                    } else {
+                        0
+                    };
+                    let y = ((height_px as i32 - text_height) / 2).max(0);
+                    let drawn = ScriptStringOut(analysis, x, y, 0, std::ptr::null(), 0, 0, 0) == 0;
+                    if drawn {
+                        GdiFlush();
+                        let raw = std::slice::from_raw_parts(bits_ptr.cast::<u32>(), total);
+                        let mut mask = Vec::with_capacity(total);
+                        for &pixel in raw {
+                            let r = (pixel >> 16) & 0xFF;
+                            let g = (pixel >> 8) & 0xFF;
+                            let b = pixel & 0xFF;
+                            mask.push(((r + 2 * g + b) / 4) as u8);
+                        }
+                        alpha = Some(mask);
+                    }
+                }
+                ScriptStringFree(&mut analysis);
+            } else if !analysis.is_null() {
+                ScriptStringFree(&mut analysis);
+            }
+
+            SelectObject(dc, old_font);
+            DeleteObject(font);
+            SelectObject(dc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+        }
+
+        if let Some(mask) = alpha {
+            cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, mask.clone());
+            Some(mask)
+        } else {
+            None
+        }
+    }
+
+    /// Shape and draw one complete Unicode run into a transparent DIB.
+    /// Uniscribe performs script itemization, glyph shaping, and bidi layout.
     pub(super) fn rasterize_text(
         text: &str,
         width_px: u32,
