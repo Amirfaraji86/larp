@@ -137,6 +137,33 @@ pub fn language() -> &'static str {
     current_catalog().tag
 }
 
+/// Whether the selected display language uses a right-to-left base direction.
+pub fn is_right_to_left() -> bool {
+    is_rtl_language(language())
+}
+
+/// Recognizes language tags whose default paragraph direction is right to left.
+pub fn is_rtl_language(tag: &str) -> bool {
+    let primary = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
+    matches!(
+        primary.to_ascii_lowercase().as_str(),
+        "ar" | "fa" | "he" | "ur" | "ps" | "sd" | "ug" | "yi"
+    )
+}
+
+/// Whether a character belongs to a script with right-to-left direction.
+pub fn is_rtl_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0590..=0x05FF
+            | 0x0600..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFF
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EEFF
+    )
+}
+
 pub fn lookup(key: &str) -> Option<&'static str> {
     lookup_in(current_catalog(), key)
 }
@@ -226,6 +253,19 @@ mod tests {
         assert_eq!(language_tag("  zh-CN  "), Some("zh-CN"));
         assert_eq!(language_tag(""), None);
         assert_eq!(language_tag("xx-YY"), None);
+    }
+
+    #[test]
+    fn right_to_left_languages_and_characters_are_recognised() {
+        assert!(is_rtl_language("fa"));
+        assert!(is_rtl_language("fa-IR"));
+        assert!(is_rtl_language("ur_PK"));
+        assert!(is_rtl_language("ar"));
+        assert!(!is_rtl_language("en"));
+        assert!(is_rtl_char('س'));
+        assert!(is_rtl_char('ی'));
+        assert!(!is_rtl_char('A'));
+        assert!(!is_rtl_char('5'));
     }
 
     #[test]
