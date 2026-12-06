@@ -247,6 +247,9 @@ mod tests {
         assert_eq!(language_tag("pt-BR"), Some("pt-BR"));
         assert_eq!(language_tag("pt_BR.UTF-8"), Some("pt-BR"));
         assert_eq!(language_tag("tr-TR"), Some("tr"));
+        assert_eq!(language_tag("fa"), Some("fa"));
+        assert_eq!(language_tag("fa-IR"), Some("fa"));
+        assert_eq!(language_tag("fa_IR.UTF-8"), Some("fa"));
         assert_eq!(language_tag("ZH_cn.UTF-8@Hans"), Some("zh-CN"));
         assert_eq!(language_tag("zh-Hant-TW"), Some("zh-TW"));
         assert_eq!(language_tag("zh-HK"), Some("zh-TW"));
@@ -259,6 +262,7 @@ mod tests {
     fn right_to_left_languages_and_characters_are_recognised() {
         assert!(is_rtl_language("fa"));
         assert!(is_rtl_language("fa-IR"));
+        assert_eq!(language_tag("fa-IR"), Some("fa"));
         assert!(is_rtl_language("ur_PK"));
         assert!(is_rtl_language("ar"));
         assert!(!is_rtl_language("en"));
